@@ -198,14 +198,13 @@ pub(super) fn lay_on_print_faces(s: &Session, state: &mut ModelState, bodies: &[
     }
     for (together, with_face, m) in moves {
         // All of an object's parts or none: one part left behind would pull the object apart.
-        let turned: std::result::Result<Vec<_>, _> =
-            together.iter().filter_map(|i| state.bodies.get(*i)).map(|b| solidcraft_kernel::transform_matrix(&b.body, m)).collect();
+        let turned: std::result::Result<Vec<_>, _> = together.iter().filter_map(|i| state.bodies.get(*i)).map(|b| b.rigidly_moved(&m)).collect();
         let name = state.bodies.get(with_face).map(|b| b.name.clone()).unwrap_or_default();
         match turned {
             Ok(turned) => {
                 for (i, body) in together.into_iter().zip(turned) {
                     if let Some(b) = state.bodies.get_mut(i) {
-                        b.body = body;
+                        *b = body;
                     }
                 }
                 laid.bodies.push(name);
@@ -285,6 +284,29 @@ mod tests {
             .map(|n| solidcraft_kernel::measure_mass(&state.bodies.iter().find(|b| b.name == *n).expect("the body").body).expect("measure").bbox)
             .collect();
         (boxes, laid)
+    }
+
+    #[test]
+    fn laying_repeated_parts_keeps_their_shared_export_and_display_meshes() {
+        let mut s = Session::default();
+        run(&mut s, "component.create", json!({"name": "Part"}));
+        run(&mut s, "solid.box", json!({"length": 20, "width": 10, "height": 5, "body_name": "Block"}));
+        run(&mut s, "body.print_face", json!({"body": "Block", "point": [20, 5, 2.5]}));
+        run(&mut s, "component.activate", json!({"component": "root"}));
+        run(&mut s, "occurrence.copy", json!({"component": "Part", "translate": [0, 40, 0]}));
+        let mut state = s.doc.painted(&s.world_state().unwrap());
+        let key = state.bodies[0].source_key();
+        assert_ne!(key, 0);
+        let (mesh, _) = state.bodies[0].mesh_in_place();
+        let laid = lay_on_print_faces(&s, &mut state, &[], &[]);
+        assert_eq!(laid.bodies.len(), 2, "{:?}", laid.warnings);
+        // The copies differ only by a translation, which centring on the bed cancels.
+        let first = &state.bodies[0].source_transform;
+        for body in &state.bodies {
+            assert!(body.source_transform.iter().flatten().zip(first.iter().flatten()).all(|(&a, &b)| near(a, b)));
+            assert_eq!(body.source_key(), key);
+            assert!(std::sync::Arc::ptr_eq(&mesh, &body.mesh_in_place().0));
+        }
     }
 
     #[test]

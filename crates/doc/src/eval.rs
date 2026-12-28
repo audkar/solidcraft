@@ -1287,6 +1287,18 @@ impl ModelBody {
         self.mesh_placement.as_ref().map_or(0, |placed| Arc::as_ptr(placed) as usize)
     }
 
+    /// Move the shape and its display mesh together, keeping the original body's caches intact.
+    pub fn rigidly_moved(&self, m: &crate::Mat) -> kernel::Result<Self> {
+        let shape = kernel::transform_matrix(&self.body, *m)?;
+        let mut moved = Self::new(self.name.clone(), shape, self.feature);
+        // A rigid move changes the placement, not the definition shared by export meshes.
+        moved.source_key = self.source_key;
+        moved.envelope = self.envelope;
+        moved.split_from = self.split_from.clone();
+        moved.drawn_as_moved(self, m);
+        Ok(in_frame(self, m, moved))
+    }
+
     /// For a rigidly placed copy of another body (a placement of a component's body, a pattern
     /// copy), whose display cells are its definition's moved: the identity of that definition,
     /// the same for every copy of it. `None` for a body with display cells of its own.
@@ -3212,7 +3224,12 @@ impl ModelState {
                 placed
             }
         };
-        Ok(in_frame(body, matrix, &placed))
+        let mut moved = ModelBody::new(body.name.clone(), placed.body.clone(), body.feature);
+        moved.mesh = placed.mesh.clone();
+        moved.plan = placed.plan.clone();
+        moved.held_plan = placed.held_plan.clone();
+        moved.plan_mesh = placed.plan_mesh.clone();
+        Ok(in_frame(body, matrix, moved))
     }
 
     /// A digest of everything later features can read: bodies (by content identity), sketches,
@@ -49157,14 +49174,8 @@ impl FrameBodies {
     }
 }
 
-/// `b` in a feature's frame: `placed` (its geometry moved by `m`, sharing the moved body's
-/// mesh and display plan), carrying `b`'s ownership and naming.
-fn in_frame(b: &ModelBody, m: &crate::Mat, placed: &ModelBody) -> ModelBody {
-    let mut moved = ModelBody::new(b.name.clone(), placed.body.clone(), b.feature);
-    moved.mesh = placed.mesh.clone();
-    moved.plan = placed.plan.clone();
-    moved.plan_mesh = placed.plan_mesh.clone();
-    moved.held_plan = placed.held_plan.clone();
+/// Carry `b`'s ownership, names and frames onto its geometry moved by `m`.
+fn in_frame(b: &ModelBody, m: &crate::Mat, mut moved: ModelBody) -> ModelBody {
     moved.component = b.component;
     moved.transferred = b.transferred;
     // Moving a body keeps what it is: a closed surface stays a surface (#35999).

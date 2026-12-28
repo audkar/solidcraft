@@ -6195,7 +6195,7 @@ fn export_to_stamped(
         let bytes;
         let world = solidcraft_profile::scope("export", "world_state", || s.world_state())?;
         let painted = solidcraft_profile::scope("export", "painted", || s.doc.painted(&world));
-        let thumbnail = export_thumbnail(s, format, bodies);
+        let thumbnail = export_thumbnail(s, &painted, format, bodies);
         (bytes, warnings) = solidcraft_profile::scope("export", "write", || {
             solidcraft_io::export_with_parts_noted(&painted, bodies, parts, format, &name, &s.doc.metadata, quality, thumbnail.as_deref())
         })?;
@@ -6336,8 +6336,8 @@ fn skipped_from_warnings(warnings: &[String]) -> Vec<String> {
 }
 
 /// A picture of the part, drawn only for a format that has a place for it.
-fn export_thumbnail(s: &Session, format: Format, bodies: &[String]) -> Option<Vec<u8>> {
-    format.has_thumbnail().then(|| crate::thumbnail::exported(s, bodies)).flatten()
+fn export_thumbnail(s: &Session, state: &solidcraft_doc::ModelState, format: Format, bodies: &[String]) -> Option<Vec<u8>> {
+    format.has_thumbnail().then(|| crate::thumbnail::exported(s, state, bodies)).flatten()
 }
 
 /// `physics` as `file.export` reads it: true writes the joints, grounding and each component's
@@ -6481,7 +6481,7 @@ fn write_laid(
     let name = std::path::Path::new(path).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| s.doc.name.clone());
     let mut state = s.doc.painted(&*s.world_state()?);
     let laid = print_face::lay_on_print_faces(s, &mut state, bodies, parts);
-    let thumbnail = export_thumbnail(s, format, bodies);
+    let thumbnail = export_thumbnail(s, &state, format, bodies);
     let mut laid = laid;
     let (bytes, notes) =
         solidcraft_io::export_with_parts_noted(&state, bodies, parts, format, &name, &s.doc.metadata, quality, thumbnail.as_deref())?;

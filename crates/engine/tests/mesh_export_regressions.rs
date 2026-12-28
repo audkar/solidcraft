@@ -15,6 +15,39 @@ fn run(s: &mut Session, script: Value) {
     }
 }
 
+#[test]
+fn a_3mf_thumbnail_turns_with_the_print_face_even_with_a_cached_mesh() {
+    use std::io::Read;
+
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length":20,"width":10,"height":5,"corner":[0,0,0],"body_name":"Block"})).unwrap();
+    s.execute("body.print_face", &json!({"body":"Block","point":[20,5,2.5]})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block.3mf");
+    // In isometric projection the block is wider than tall, but taller than wide on its
+    // 10 × 5 end. Warm the mesh first, then check the design still draws as it started.
+    for lay in [false, true, false] {
+        s.execute("file.export_3mf", &json!({"path":path,"lay_on_print_faces":lay})).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut png = Vec::new();
+        archive.by_name("Metadata/thumbnail.png").unwrap().read_to_end(&mut png).unwrap();
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        let (mut left, mut top) = image.dimensions();
+        let (mut right, mut bottom) = (0, 0);
+        for (x, y, pixel) in image.enumerate_pixels() {
+            if pixel[3] != 0 {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = bottom.max(y);
+            }
+        }
+        assert!(left < right && top < bottom);
+        let (width, height) = (right - left, bottom - top);
+        assert!(if lay { height > width } else { width > height }, "lay={lay}: {width} × {height}");
+    }
+}
+
 /// The edges (by vertex index) that are not used by exactly two triangles.
 fn open_edges(triangles: &[[u32; 3]]) -> Vec<((u32, u32), u32)> {
     let mut uses: HashMap<(u32, u32), u32> = HashMap::new();

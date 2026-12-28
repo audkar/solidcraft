@@ -9,6 +9,7 @@
 mod coarse;
 use crate::Session;
 use cad_values::Vec3;
+use solidcraft_doc::ModelState;
 use solidcraft_geom::{Mesh, Vec3Geom};
 use solidcraft_viewport::{Camera, Footprint, Rgb, Scene, SceneLine, SceneMesh, StandardView};
 use std::sync::Arc;
@@ -216,9 +217,9 @@ fn read_grey(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// A mesh export's square thumbnail of the exported `bodies` (none named, every body).
-pub(crate) fn exported(s: &Session, bodies: &[String]) -> Option<Vec<u8>> {
+pub(crate) fn exported(s: &Session, state: &ModelState, bodies: &[String]) -> Option<Vec<u8>> {
     let size = [EXPORT_SIZE; 2];
-    let (scene, camera) = scene(s, size, Some(bodies))?;
+    let (scene, camera) = scene(s, size, Some((state, bodies)))?;
     solidcraft_viewport::png(EXPORT_SIZE, EXPORT_SIZE, draw(scene, &camera, size).ok()??)
 }
 
@@ -252,18 +253,24 @@ fn draw_with(
     Ok(rgba.iter().skip(3).step_by(4).any(|alpha| *alpha != 0).then_some(rgba))
 }
 
-/// What the picture shows and the camera that frames it. `exported` names the bodies a mesh
+/// What the picture shows and the camera that frames it. `export` supplies the state and bodies a mesh
 /// export holds (none named, every body); without it, the shown bodies.
-fn scene(s: &Session, size: [usize; 2], exported: Option<&[String]>) -> Option<(Scene, Camera)> {
+fn scene(s: &Session, size: [usize; 2], export: Option<(&ModelState, &[String])>) -> Option<(Scene, Camera)> {
     // Not while a joint drag shows a frame: the world placed for it is not the design's.
     if !s.pending_moves.is_empty() || !s.drag_moves().is_empty() {
         return None;
     }
-    // The placed model as it stands; a small design nothing has placed yet is placed here.
-    let world = match s.cached_world_state() {
-        Some(world) => world,
-        None if s.doc.occurrences.len() <= MAX_UNPLACED => s.world_state().ok()?,
-        None => return None,
+    // An export may have turned bodies onto their print faces. Draw the state the writer receives.
+    let design;
+    let (world, exported) = if let Some((state, bodies)) = export {
+        (state, Some(bodies))
+    } else {
+        design = match s.cached_world_state() {
+            Some(world) => world,
+            None if s.doc.occurrences.len() <= MAX_UNPLACED => s.world_state().ok()?,
+            None => return None,
+        };
+        (design.as_ref(), None)
     };
     let pictured = |name: &String| match exported {
         Some(bodies) => bodies.is_empty() || bodies.contains(name),
@@ -294,10 +301,25 @@ fn scene(s: &Session, size: [usize; 2], exported: Option<&[String]>) -> Option<(
         }
         let mesh: Arc<Mesh> = body.mesh_uncached().ok()?;
         let channel = |x: f32| (x.clamp(0., 1.) * 255.).round() as u8;
-        let color = s.doc.body_color(body).map_or(crate::view::colors::BODY, |[r, g, b]| Rgb(channel(r), channel(g), channel(b)));
-        let face_colors =
-            s.doc.face_colors(body).into_iter().map(|(face, look)| (face as u32, Rgb(look.color[0], look.color[1], look.color[2]), None)).collect();
-        let opacity = s.doc.model_body_opacity(body) as f32;
+        let rgb = |[r, g, b]: [f32; 3]| Rgb(channel(r), channel(g), channel(b));
+        let (color, opacity, face_colors) = if exported.is_some() {
+            // The writer's paint already resolves point-based overrides before the part moves.
+            let paint = body.body.paint();
+            let faces = paint.into_iter().flat_map(|p| &p.faces).map(|f| (f.face as u32, rgb(f.color), None)).collect();
+            (body.body.color(), paint.map_or(1.0, |p| p.opacity), faces)
+        } else {
+            let faces = s
+                .doc
+                .face_colors(body)
+                .into_iter()
+                .map(|(face, look)| {
+                    let [r, g, b] = look.color;
+                    (face as u32, Rgb(r, g, b), None)
+                })
+                .collect();
+            (s.doc.body_color(body), s.doc.model_body_opacity(body) as f32, faces)
+        };
+        let color = color.map_or(crate::view::colors::BODY, rgb);
         for (i, edge) in mesh.edges.iter().enumerate() {
             if mesh.shaded_edge_visible(i) {
                 scene.lines.push(SceneLine {
@@ -560,6 +582,22 @@ mod tests {
         assert!(shadow(&huge).is_none());
     }
 
+    #[test]
+    fn an_export_thumbnail_uses_resolved_face_paint_without_picking_again() {
+        let mut s = boxed(20, 10, 5);
+        s.execute("appearance.assign", &json!({"faces": [[10, 5, 5]], "color": "#ff0000"})).unwrap();
+        // A legacy assignment has only a point. Resolve it once, before turning the part.
+        s.doc_mut().appearances.faces[0].name = None;
+        let mut state = s.doc.painted(&s.world_state().unwrap());
+        let turn = solidcraft_doc::rigid(Vec3::ZERO, Vec3::ZERO, Vec3::Y, std::f64::consts::FRAC_PI_2);
+        state.bodies[0] = state.bodies[0].rigidly_moved(&turn).unwrap();
+        let body = &state.bodies[0];
+        let face = body.body.paint().unwrap().faces[0].face;
+        let (scene, _) = scene(&s, SIZE, Some((&state, &[]))).unwrap();
+        assert_eq!(scene.meshes[0].face_colors, vec![(face as u32, Rgb(255, 0, 0), None)]);
+        assert!(body.cached_mesh().is_none(), "picking again cached a second moved mesh");
+    }
+
     /// #9449: a selected-body export pictures only those bodies.
     /// Bodies no view has drawn are meshed for the picture on all cores, and the picture is the
     /// one drawn from bodies meshed one by one (#29801). A hidden body is not meshed for it.
@@ -608,7 +646,8 @@ mod tests {
         session.execute("browser.visibility", &json!({"items":["Omitted"],"visible":false})).unwrap();
         let exported = ["Exported".to_string()];
         let size = [EXPORT_SIZE; 2];
-        assert_eq!(scene(&session, size, Some(&exported)).unwrap().0.meshes.len(), 1, "the omitted body is not in the picture");
-        assert_eq!(scene(&session, size, Some(&[])).unwrap().0.meshes.len(), 2, "no selection exports every body, hidden ones too");
+        let state = session.world_state().unwrap();
+        assert_eq!(scene(&session, size, Some((&state, &exported))).unwrap().0.meshes.len(), 1, "the omitted body is not in the picture");
+        assert_eq!(scene(&session, size, Some((&state, &[]))).unwrap().0.meshes.len(), 2, "no selection exports every body, hidden ones too");
     }
 }
