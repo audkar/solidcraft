@@ -590,7 +590,7 @@ mod tests {
         s.doc_mut().appearances.faces[0].name = None;
         let mut state = s.doc.painted(&s.world_state().unwrap());
         let turn = solidcraft_doc::rigid(Vec3::ZERO, Vec3::ZERO, Vec3::Y, std::f64::consts::FRAC_PI_2);
-        state.bodies[0] = state.bodies[0].rigidly_moved(&turn).unwrap();
+        state.bodies[0] = state.bodies[0].moved_for_print(&turn).unwrap();
         let body = &state.bodies[0];
         let face = body.body.paint().unwrap().faces[0].face;
         let (scene, _) = scene(&s, SIZE, Some((&state, &[]))).unwrap();
